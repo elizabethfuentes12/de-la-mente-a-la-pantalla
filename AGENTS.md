@@ -1,36 +1,34 @@
 # AGENTS.md
 
-## What this is
-"De la mente a la pantalla": a CDK (Python) app that deploys an Amazon Lex V2 bot which takes a prompt in any language, translates it with Amazon Translate and generates an image with a Stable Diffusion 2.1 endpoint on Amazon SageMaker; images are served through S3 + CloudFront, with a React front end authenticated with Cognito. Region: us-west-2.
-
-## Structure (all under `cool-image-bot/`)
-- `app.py` → `cool_image_bot/cool_image_bot_stack.py` wires everything.
-- `lambdas/project_lambdas.py` – `cool_image_hook` (Lex fulfillment: translate + SageMaker invoke + save PNG to S3) and `list_bots`. Code in `lambdas/code/*`.
-- `layers/project_layers.py` – `Pillow` (`layers/pil.zip`, Pillow 12.2.0 for python3.13 x86_64), `bs4_requests` (pure Python, unused by the current functions). `layers/common/python/` is a small utils layer.
-- `sagemaker/` – Model / EndpointConfig / Endpoint for SD 2.1 (`config.py`: JumpStart artifact + HF DLC image, `ml.p3.2xlarge`).
-- `bots/` – Lex V2 bot import from `bots/bot_files/*.zip`; `cognito_stack/`, `apis/webhooks.py`, `s3_cloudfront/`.
-- `front_end/` – CRA React app. `src/aws-exports.js` is gitignored and must be created from the README template.
+CDK (Python) app that deploys an Amazon Lex V2 bot: prompt in any language, Amazon Translate, then image generation with a Stable Diffusion 2.1 SageMaker endpoint. Images served through S3 + CloudFront; React (CRA) front end with Cognito. Region us-west-2, Lambda runtime Python 3.13, `aws-cdk-lib==2.277.0`. Everything lives under `cool-image-bot/`.
 
 ## Commands
+
+Run from `cool-image-bot/`:
+
 ```bash
-cd cool-image-bot
-python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
-# the stack needs front_end/build before synth:
-(cd front_end && npm install && DISABLE_ESLINT_PLUGIN=true npm run build)
-cdk synth
-cdk deploy        # real resources incl. a GPU SageMaker endpoint (cost!)
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+(cd front_end && npm install && DISABLE_ESLINT_PLUGIN=true npm run build)   # must run before tests and synth
+python -m pytest tests -q        # must pass
+cdk synth                        # must pass (python3 app.py also synthesizes)
+cdk deploy                       # real resources, incl. a GPU SageMaker endpoint: costs money
 cdk destroy
 ```
 
-## Dependencies
-- `aws-cdk-lib==2.277.0`, `constructs>=10,<11`, CDK CLI 2.x, Node 18+ for the front end.
-- Lambda runtime **Python 3.13**. `cool_image_hook` needs the Pillow layer + common layer; numpy is no longer used.
+## Gotchas
 
-## Conventions / gotchas
-- Rebuild `layers/pil.zip` with the documented method when changing runtime: `pip install pillow --platform manylinux2014_x86_64 --only-binary=:all: -t python/ && zip -r pil.zip python requirements.txt` (https://docs.aws.amazon.com/lambda/latest/dg/python-layers.html).
-- `DISABLE_ESLINT_PLUGIN=true` is needed for `npm run build` with current Node (eslint-config-react-app 7.0.1 / eslint-plugin-jest 25 mismatch).
-- `aws_cloudfront_origins.S3Origin` is deprecated in CDK (still works); migrating to `S3BucketOrigin` is a follow-up.
-- Do not hardcode model/service identifiers without checking the official docs.
+- The stack publishes `front_end/build`, so it must exist before `cdk synth` and before the stack test.
+- `front_end/src/aws-exports.js` is gitignored. Create it from the README template (a provisional one is enough for the build); fill real values after deploy.
+- `DISABLE_ESLINT_PLUGIN=true` is required for `npm run build` on current Node (`eslint-config-react-app` 7.0.1 fails with `Environment key "jest/globals" is unknown`).
+- `layers/pil.zip` is a prebuilt Pillow layer for python3.13 x86_64. Rebuild it when the runtime changes: `pip install pillow --platform manylinux2014_x86_64 --only-binary=:all: -t python/ && zip -r pil.zip python requirements.txt`.
+- `cool_image_hook` needs the Pillow layer plus `layers/common`. It builds the PNG with `Image.frombytes`; do not reintroduce numpy or a SciPy managed layer (3.8 only).
+- `layers/bs4_requests.zip` is not used by the current functions.
+- `aws_cloudfront_origins.S3Origin` is deprecated but works; leave it unless migrating to `S3BucketOrigin` on purpose.
+- SageMaker model, image and instance settings are in `config.py` (JumpStart artifact + HF DLC, `ml.p3.2xlarge`); the Lex bot is imported from `bots/bot_files/*.zip`.
 
-## Recent changes
-- 2026-11: Lambda runtime `python3.8` -> `python3.13`; Pillow layer rebuilt for 3.13; removed the `AWSLambda-Python38-SciPy1x` managed numpy layer (3.8-only) by building the PNG with `Image.frombytes` (verified pixel-identical to the previous `fromarray` path); `aws-cdk-lib` 2.94.0 -> 2.277.0; README build-order note. Verified: `cdk synth` OK (3 functions on python3.13), handlers import under Python 3.13 with the new layer. Not deployed.
+## Boundaries
+
+- Always: run the tests and `cdk synth` before finishing.
+- Ask first: `cdk deploy`/`destroy`, changing the Lambda runtime, SageMaker instance type or CDK version.
+- Never: commit secrets, account IDs or a real `aws-exports.js`; hardcode model or service identifiers without checking the official docs.
